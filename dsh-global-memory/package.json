@@ -1,0 +1,24 @@
+{
+  "name": "dsh-global-memory",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Injects a global-memory block read from $DSH_HOME/MEMORY.md into the system prompt of every agent in the profile",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "index.js",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": [
+        "./cordis.patch.yml"
+      ]
+    }
+  }
+}
