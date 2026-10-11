@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Global Memory (dsh-global-memory)",
+    "description": "Injects one global-memory block into the system prompt of every agent. The text is edited directly on this plugin's page and stored in the profile configuration."
+  }
+}

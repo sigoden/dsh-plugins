@@ -1,7 +1,7 @@
 # dsh-global-memory bundle layer: one app-level row inserted into the
 # composition, so every agent in the profile assembles the memory block.
-# The row takes no config: the plugin reads
-# `$DSH_HOME/MEMORY.md` and fixes its section order itself.
+# The row takes its prose from the `memory` config field, edited on the
+# package's page in the Plugins manager and persisted into the profile patch.
 - insert:
     - id: global-memory
       name: dsh-global-memory

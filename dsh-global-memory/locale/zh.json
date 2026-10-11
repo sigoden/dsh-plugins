@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "全局记忆 (dsh-global-memory)",
+    "description": "向每个智能体的系统提示词注入一段全局记忆。内容在该插件页面直接编辑，并保存在 profile 配置中。"
+  }
+}

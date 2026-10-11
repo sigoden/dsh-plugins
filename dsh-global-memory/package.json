@@ -1,16 +1,20 @@
 {
   "name": "dsh-global-memory",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
-  "description": "Injects a global-memory block read from $DSH_HOME/MEMORY.md into the system prompt of every agent in the profile",
+  "description": "Injects a global-memory block configured on the plugin's own page into the system prompt of every agent in the profile",
   "main": "index.js",
   "exports": {
     ".": "./index.js",
-    "./package.json": "./package.json"
+    "./client": "./lib/client.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json"
   },
   "files": [
     "index.js",
+    "lib",
+    "locale",
     "cordis.patch.yml",
     "README.md"
   ],
@@ -19,6 +23,12 @@
       "patch": [
         "./cordis.patch.yml"
       ]
+    },
+    "client": {
+      "platform": "web"
     }
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.18.2"
   }
 }
