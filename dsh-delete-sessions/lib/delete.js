@@ -1,7 +1,8 @@
 /**
- * Headless deletion helpers: stored-artifact removal, target expansion, and
- * serialized execution. The module imports only Node builtins so it can be
- * unit-tested without a running Harness.
+ * Headless deletion helpers: stored-artifact removal, derived-store lookup,
+ * target expansion, and serialized execution. The module imports only Node
+ * builtins so it can be unit-tested without a running Harness; service objects
+ * are passed in and never imported.
  * @module dsh-delete-sessions/lib/delete
  */
 import { lstat, readdir, rmdir, unlink } from 'node:fs/promises'
@@ -16,6 +17,12 @@ export const SESSION_LOG_PATTERN = /^session(?:\.[0-9A-Za-z._-]+)?\.jsonl(?:\.zs
 
 /** Ownership lease file kept inside the Session-owned directory. */
 export const SESSION_LOCK_FILE = 'session.lock'
+
+/** Storage domain holding one projection checkpoint per Session. */
+export const PROJECTION_CACHE_DOMAIN = 'session_projcache'
+
+/** Table of the projection-cache domain, keyed by Session id. */
+export const PROJECTION_CACHE_TABLE = 'sessions'
 
 /**
  * Resolve the Session-owned directory from a persistence snapshot's location.
@@ -38,6 +45,94 @@ export function artifactDirOf(snapshot) {
  */
 export function isSessionArtifact(name) {
   return name === SESSION_LOCK_FILE || SESSION_LOG_PATTERN.test(name)
+}
+
+/**
+ * Resolve the projection-cache table from the optional `storageDomain`
+ * service. The table is a keyed store, so its records are addressed by Session
+ * id; the files a backend writes for them are an implementation detail and
+ * must never be matched by name.
+ * @param storageDomain - the `storageDomain` service, or undefined when the
+ *   profile does not compose one.
+ * @returns the `sessions` table, or undefined when it is unavailable.
+ */
+export function projectionCacheTable(storageDomain) {
+  try {
+    if (storageDomain === null || typeof storageDomain !== 'object') return undefined
+    if (typeof storageDomain.get !== 'function') return undefined
+    const domain = storageDomain.get(PROJECTION_CACHE_DOMAIN)
+    if (domain === null || typeof domain !== 'object') return undefined
+    if (typeof domain.table !== 'function') return undefined
+    const table = domain.table(PROJECTION_CACHE_TABLE)
+    if (table === null || typeof table !== 'object') return undefined
+    if (typeof table.delete !== 'function') return undefined
+    return table
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Projection-cache keys that name no Session this Host can still load.
+ * @param keys - record keys read from the table.
+ * @param known - Session ids that still have persistence or are live.
+ * @returns the keys safe to drop, in table order.
+ */
+export function orphanProjectionKeys(keys, known) {
+  const keep = known instanceof Set ? known : new Set(known ?? [])
+  const orphans = []
+  for (const key of keys ?? []) {
+    if (typeof key !== 'string' || key.length === 0) continue
+    if (!keep.has(key)) orphans.push(key)
+  }
+  return orphans
+}
+
+/**
+ * Session ids the Host can still load: every persisted header plus every live
+ * Session. A live Session without a persisted snapshot yet (a blank draft) must
+ * keep its record too, which is why the live list is part of the answer.
+ * @param snapshots - `sessionPersistence.list()` results.
+ * @param liveSessions - currently attached Session objects.
+ * @returns the known ids.
+ */
+export function knownProjectionIds(snapshots, liveSessions) {
+  const known = new Set()
+  for (const snapshot of snapshots ?? []) {
+    const id = snapshot?.header?.id
+    if (typeof id === 'string' && id.length > 0) known.add(id)
+  }
+  for (const session of liveSessions ?? []) {
+    const id = session?.id
+    if (typeof id === 'string' && id.length > 0) known.add(id)
+  }
+  return known
+}
+
+/**
+ * Delete one Session's projection-cache record.
+ * @param table - the `session_projcache` `sessions` table, or undefined.
+ * @param sessionId - Session whose record is dropped.
+ * @returns whether the record existed; false when there is no table.
+ */
+export async function purgeProjectionRecord(table, sessionId) {
+  if (table === undefined) return false
+  return await table.delete(sessionId)
+}
+
+/**
+ * Drop every projection-cache record whose Session id is not in `known`.
+ * @param table - the `session_projcache` `sessions` table, or undefined.
+ * @param known - Session ids that must keep their record.
+ * @returns the number of records removed.
+ */
+export async function sweepProjectionRecords(table, known) {
+  if (table === undefined) return 0
+  const orphans = orphanProjectionKeys([...table.keys()], known)
+  if (orphans.length === 0) return 0
+  if (typeof table.deleteMany === 'function') return await table.deleteMany(orphans)
+  const hits = await Promise.all(orphans.map(key => table.delete(key)))
+  return hits.filter(Boolean).length
 }
 
 /**

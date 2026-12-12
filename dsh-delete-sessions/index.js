@@ -1,7 +1,8 @@
 /**
  * Host half of dsh-delete-sessions: deletes Session-owned log artifacts and
- * clears their pin/archive membership. The optional confirmation dialog lives
- * in the Client half; `confirmDelete` is synced to it.
+ * their projection-cache record, and clears their pin/archive membership. The
+ * optional confirmation dialog lives in the Client half; `confirmDelete` is
+ * synced to it.
  * @module dsh-delete-sessions
  */
 import z from '@deepseek-ai/schemastery'
@@ -9,8 +10,12 @@ import {
   artifactDirOf,
   createSerialQueue,
   expandSubagentTargets,
+  knownProjectionIds,
   messageOf,
+  projectionCacheTable,
+  purgeProjectionRecord,
   removeSessionArtifacts,
+  sweepProjectionRecords,
   workspaceTargetIds,
 } from './lib/delete.js'
 
@@ -28,6 +33,12 @@ export const WORKSPACE_ROUTE = '/api/delete-sessions.workspace'
 
 const MAX_ID_LENGTH = 512
 const IDLE_WAIT_MS = 5000
+/** Delay before the startup orphan sweep, so it never competes with Host boot. */
+const SWEEP_DELAY_MS = 1000
+/** Retry interval when another plugin has not declared the projection store yet. */
+const SWEEP_RETRY_MS = 2000
+/** Bounded retries, so a profile without the store settles into a no-op quickly. */
+const SWEEP_ATTEMPTS = 5
 
 /**
  * Register the two deletion routes.
@@ -73,6 +84,7 @@ export function apply(ctx) {
     return typeof agents?.get === 'function' ? agents.get(sessionId) : undefined
   }
   const archivedSet = () => new Set(ctx.workspaceRegistry.archivedSessionIds)
+  const projectionTable = () => projectionCacheTable(ctx.get('storageDomain'))
 
   /** Run a cleanup write whose failure must not block the deletion itself. */
   async function quietly(operation, label) {
@@ -90,6 +102,63 @@ export function apply(ctx) {
     } catch (error) {
       ctx.logger.warn(`delete-sessions: stopping session "${sessionId}" failed: ${messageOf(error)}`)
     }
+  }
+
+  /**
+   * Drop one Session's persisted projection checkpoint. The record is a cache
+   * the next read refolds from the log, so a missing store, a missing record,
+   * or a failing backend must never block the deletion itself.
+   * @param sessionId - Session whose record is purged.
+   */
+  async function purgeProjection(sessionId) {
+    const table = projectionTable()
+    if (table === undefined) return
+    await quietly(() => purgeProjectionRecord(table, sessionId), `purging the projection cache of "${sessionId}"`)
+  }
+
+  /**
+   * Remove projection-cache records that name no persisted Session. A Session
+   * that is deleted while still loaded into the Host is checkpointed again when
+   * it detaches, so this sweep is what makes the next start converge; it also
+   * collects records left behind by earlier releases and by abrupt exits.
+   * @param attempt - zero-based run number; a store that is not declared yet is
+   *   retried, because the plugin that owns it may still be loading.
+   */
+  async function sweepProjectionCache(attempt) {
+    const table = projectionTable()
+    if (table === undefined) {
+      if (attempt + 1 < SWEEP_ATTEMPTS) scheduleSweep(attempt + 1, SWEEP_RETRY_MS)
+      return
+    }
+    // A failed listing must never be read as "no Session exists": that would
+    // sweep every record.
+    let snapshots
+    try {
+      snapshots = await ctx.sessionPersistence.list()
+    } catch (error) {
+      ctx.logger.warn(`delete-sessions: listing sessions for the projection sweep failed: ${messageOf(error)}`)
+      return
+    }
+    const known = knownProjectionIds(snapshots, liveSessions())
+    try {
+      const removed = await sweepProjectionRecords(table, known)
+      if (removed > 0) ctx.logger.info(`delete-sessions: purged ${removed} orphaned projection record(s)`)
+    } catch (error) {
+      ctx.logger.warn(`delete-sessions: purging orphaned projection record(s) failed: ${messageOf(error)}`)
+    }
+  }
+
+  let sweepTimer
+
+  /** Arm one sweep run; the last armed timer is the one an unload cancels. */
+  function scheduleSweep(attempt, delay) {
+    sweepTimer = setTimeout(() => {
+      sweepTimer = undefined
+      enqueue(() => sweepProjectionCache(attempt)).catch((error) => {
+        ctx.logger.warn(`delete-sessions: projection-cache sweep failed: ${messageOf(error)}`)
+      })
+    }, delay)
+    sweepTimer.unref?.()
   }
 
   /** Wait for a stopped Agent's current work to settle, bounded so deletion cannot hang. */
@@ -134,6 +203,7 @@ export function apply(ctx) {
       throw new Error(`session "${sessionId}" has no deletable per-session artifact on the mounted storage backend`)
     }
     if (dir !== undefined) await removeSessionArtifacts(dir)
+    await purgeProjection(sessionId)
 
     try {
       ctx.emit('api-session/removed', sessionId)
@@ -209,4 +279,13 @@ export function apply(ctx) {
       }
     }),
   }), 'delete-sessions: workspace route')
+
+  ctx.effect(() => {
+    scheduleSweep(0, SWEEP_DELAY_MS)
+    return () => {
+      if (sweepTimer === undefined) return
+      clearTimeout(sweepTimer)
+      sweepTimer = undefined
+    }
+  }, 'delete-sessions: projection-cache sweep')
 }
