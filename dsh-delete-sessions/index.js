@@ -7,7 +7,13 @@
  */
 import z from '@deepseek-ai/schemastery'
 import {
-  archivedSessionIds,
+  DEFAULT_BLANK_MAX_AGE_HOURS,
+  blankMaxAgeMs,
+  cachedBlankFacts,
+  createBlankIndex,
+  selectBlankPruneTargets,
+} from './lib/blank.js'
+import {
   artifactDirOf,
   createSerialQueue,
   expandSubagentTargets,
@@ -27,6 +33,10 @@ export const inject = ['connection', 'sessionPersistence', 'workspaceRegistry']
 /** Client-visible deletion policy; the Client reads it as a synced volatile field. */
 export const Config = z.object({
   confirmDelete: z.boolean().default(false).volatile(),
+  pruneBlankSessions: z.boolean().default(true)
+    .description('Remove stored blank Sessions older than blankSessionMaxAgeHours at startup.'),
+  blankSessionMaxAgeHours: z.natural().min(1).default(DEFAULT_BLANK_MAX_AGE_HOURS)
+    .description('Minimum age of a blank Session the startup prune may remove.'),
 })
 
 /** Exact authenticated routes below `/api`. */
@@ -41,13 +51,18 @@ const SWEEP_DELAY_MS = 1000
 const SWEEP_RETRY_MS = 2000
 /** Bounded retries, so a profile without the store settles into a no-op quickly. */
 const SWEEP_ATTEMPTS = 5
+/** Delay before the startup blank prune, after the Host has settled its own boot. */
+const PRUNE_DELAY_MS = 2000
 
 /**
- * Register the two deletion routes.
+ * Register the two deletion routes, hide blank Sessions from the `@` menu, and
+ * prune stale blank Sessions once per start.
  * @param ctx - Host context carrying `connection`, `sessionPersistence`, and
- *   `workspaceRegistry`.
+ *   `workspaceRegistry`; `sessionQuery` and `sessionProjections` are read
+ *   optionally for the blank checks.
+ * @param config - resolved plugin configuration.
  */
-export function apply(ctx) {
+export function apply(ctx, config = {}) {
   const enqueue = createSerialQueue()
 
   const json = (status, body) => new Response(JSON.stringify(body), {
@@ -87,6 +102,37 @@ export function apply(ctx) {
   }
   const archivedSet = () => new Set(ctx.workspaceRegistry.archivedSessionIds)
   const projectionTable = () => projectionCacheTable(ctx.get('storageDomain'))
+
+  /** List metadata of one live Session, or undefined without the query service. */
+  function metadataOf(session) {
+    try {
+      const query = ctx.get('sessionQuery')
+      return typeof query?.getListMetadata === 'function' ? query.getListMetadata(session) : undefined
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Sessions known to hold no `turn/start` yet. Workspace selection creates
+   * them eagerly and an abandoned one stays live in the Host, so the set is
+   * maintained from lifecycle events instead of waiting for an unload.
+   */
+  const blankIndex = createBlankIndex({
+    liveSessions,
+    metadataOf,
+    listRecords: async () => {
+      const query = ctx.get('sessionQuery')
+      return typeof query?.listSessions === 'function' ? await query.listSessions() : []
+    },
+    projectionsOf: () => ctx.get('sessionProjections'),
+  })
+
+  ctx.on('session/created', session => blankIndex.onCreated(session))
+  ctx.on('session/event', (session, event) => blankIndex.onEvent(session, event))
+
+  /** Both ids the `@` candidate source must drop: archived Sessions and blanks. */
+  const hiddenCandidateIds = () => blankIndex.hiddenIds(ctx.workspaceRegistry.archivedSessionIds)
 
   /** Run a cleanup write whose failure must not block the deletion itself. */
   async function quietly(operation, label) {
@@ -163,6 +209,68 @@ export function apply(ctx) {
     sweepTimer.unref?.()
   }
 
+  /**
+   * Remove stored blank Sessions older than the configured age.
+   *
+   * This runs once, shortly after boot, because that is the moment every
+   * stored Session is cold: a blank stays loaded in the Host for the whole
+   * process, and deleting a live one would be undone by its detach checkpoint.
+   * The age limit keeps a blank the user may still return to type into, and
+   * only provably empty Sessions are candidates: the cache must report the
+   * Session as blank, it must hold no title, and it must be neither live, nor
+   * pinned, nor archived.
+   */
+  async function pruneBlankSessions() {
+    if (config?.pruneBlankSessions === false) return
+    const projections = ctx.get('sessionProjections')
+    if (projections === undefined) {
+      ctx.logger.warn('delete-sessions: blank pruning skipped: sessionProjections is unavailable')
+      return
+    }
+    let snapshots
+    try {
+      snapshots = await ctx.sessionPersistence.list()
+    } catch (error) {
+      ctx.logger.warn(`delete-sessions: listing sessions for blank pruning failed: ${messageOf(error)}`)
+      return
+    }
+    const live = new Set(liveSessions().map(session => session?.id))
+    const archived = archivedSet()
+    const pinned = new Set(Array.isArray(ctx.workspaceRegistry.pinnedSessionIds)
+      ? ctx.workspaceRegistry.pinnedSessionIds
+      : [])
+    const entries = snapshots.map((snapshot) => {
+      const header = snapshot?.header ?? {}
+      const facts = cachedBlankFacts(projections, header)
+      return {
+        id: header.id,
+        createdAt: header.createdAt,
+        blank: facts.blank,
+        titled: facts.titled === true,
+        live: live.has(header.id),
+        archived: archived.has(header.id),
+        pinned: pinned.has(header.id),
+      }
+    })
+    const targets = selectBlankPruneTargets(entries, {
+      now: Date.now(),
+      maxAgeMs: blankMaxAgeMs(config?.blankSessionMaxAgeHours),
+    })
+    if (targets.length === 0) return
+    let removed = 0
+    for (const sessionId of targets) {
+      // A Session the client restored in the meantime is in use again.
+      if (liveSession(sessionId) !== undefined) continue
+      try {
+        await deleteSession(sessionId)
+        removed += 1
+      } catch (error) {
+        ctx.logger.warn(`delete-sessions: pruning blank "${sessionId}" failed: ${messageOf(error)}`)
+      }
+    }
+    if (removed > 0) ctx.logger.info(`delete-sessions: pruned ${removed} abandoned blank session(s)`)
+  }
+
   /** Wait for a stopped Agent's current work to settle, bounded so deletion cannot hang. */
   async function waitForIdle(agent) {
     if (agent === undefined || typeof agent.whenIdle !== 'function') return
@@ -206,6 +314,7 @@ export function apply(ctx) {
     }
     if (dir !== undefined) await removeSessionArtifacts(dir)
     await purgeProjection(sessionId)
+    blankIndex.forget(sessionId)
 
     try {
       ctx.emit('api-session/removed', sessionId)
@@ -294,19 +403,46 @@ export function apply(ctx) {
   // The `@` menu asks `sessionReferenceResolver`, whose corpus merges persisted
   // logs with the Sessions this Host still holds in memory. A deleted Session
   // that was loaded before its artifacts went away survives in that corpus, so
-  // the resolver's own candidate source is wrapped to drop the ids the
-  // Workspace registry records as hidden — for this plugin, the deletion
-  // ledger of every live target.
+  // the resolver's own candidate source is wrapped to drop the ids the host
+  // half records as hidden: deleted, archived, and blank Sessions. A blank
+  // Session is created whenever a Workspace is opened, and abandoning it does
+  // not unload it, so hiding is what keeps it out of `@` without timing rules.
   ctx.inject(['sessionReferenceResolver'], (resolverCtx) => {
     const resolver = resolverCtx.get('sessionReferenceResolver')
     const { installed, restore } = installCandidateFilter(
       resolver,
-      () => archivedSessionIds(ctx.workspaceRegistry),
+      hiddenCandidateIds,
     )
     if (!installed) {
-      ctx.logger.warn('delete-sessions: deleted sessions may still appear in the @ menu')
+      ctx.logger.warn('delete-sessions: deleted sessions and blank sessions may still appear in the @ menu')
       return
     }
     resolverCtx.effect(() => () => { restore() }, 'delete-sessions: @ candidate filter')
   })
+
+  // Seed the blank index once the Session query is composed. A reload replays
+  // no lifecycle event, so it reads the live store and the stored headers; the
+  // prune waits for the Host to settle its boot before it touches persistence.
+  ctx.inject(['sessionQuery'], () => {
+    void blankIndex.hydrate().catch((error) => {
+      ctx.logger.warn(`delete-sessions: seeding blank sessions failed: ${messageOf(error)}`)
+    })
+  })
+  if (config?.pruneBlankSessions !== false) {
+    let pruneTimer
+    ctx.effect(() => {
+      pruneTimer = setTimeout(() => {
+        pruneTimer = undefined
+        enqueue(() => pruneBlankSessions()).catch((error) => {
+          ctx.logger.warn(`delete-sessions: blank pruning failed: ${messageOf(error)}`)
+        })
+      }, PRUNE_DELAY_MS)
+      pruneTimer.unref?.()
+      return () => {
+        if (pruneTimer === undefined) return
+        clearTimeout(pruneTimer)
+        pruneTimer = undefined
+      }
+    }, 'delete-sessions: blank-session prune')
+  }
 }

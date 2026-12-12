@@ -9,6 +9,8 @@ Delete sessions from the DSH sidebar, replacing the built-in Archive actions:
 
 Deletion is permanent: the session's saved history is removed, it disappears from the sidebar and from the `@` reference menu, and it cannot be undone. "Delete session" also removes the session's nested subagent sessions; side conversations, rewinds, and ordinary forks are kept.
 
+The plugin also keeps the `@` menu clean of untitled blank sessions and prunes stale ones at startup.
+
 **Delete session** uses the shipped Rename shortcut's prefix: `Ctrl+Alt+D` on Windows and Linux, `Cmd+Alt+D` on macOS, on Desktop and Web alike. Linux Web leaves it unbound, exactly as the shipped Rename command does, and it can be rebound or cleared in Settings → Shortcuts. The shortcut targets the session shown in the main view and opens the confirmation dialog when `confirmDelete` is enabled; with no session open it does nothing.
 
 ## Install
@@ -22,17 +24,21 @@ dsh plugin --profile web add dsh-delete-sessions
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `confirmDelete` | `false` | Show a confirmation dialog before deleting. |
+| `pruneBlankSessions` | `true` | Remove stored blank sessions older than `blankSessionMaxAgeHours` once per start. |
+| `blankSessionMaxAgeHours` | `24` | Minimum age of a blank session the startup prune may remove. |
 
-The row ships with `confirmDelete: false`, so a menu click deletes immediately. To ask for confirmation, set the field in the profile's `cordis.patch.yml`:
+The row ships with `confirmDelete: false`, so a menu click deletes immediately. To ask for confirmation and change the prune threshold, set the fields in the profile's `cordis.patch.yml`:
 
 ```yaml
 - id: delete-sessions
   name: dsh-delete-sessions
   config:
     confirmDelete: true
+    pruneBlankSessions: true
+    blankSessionMaxAgeHours: 72
 ```
 
-A saved change applies to the next deletion without a restart.
+A saved `confirmDelete` change applies to the next deletion without a restart. The prune fields are read when the plugin loads, so a change takes effect after the next start.
 
 ## Notes
 
@@ -41,10 +47,3 @@ A saved change applies to the next deletion without a restart.
 - Archived sessions are not offered in the `@` menu either; unarchiving brings them back.
 - Attachments (images and files) are not deleted with the session.
 - Search may still show a deleted session briefly until its index refreshes.
-
-## Development
-
-```text
-node --check index.js client.js lib/delete.js
-node --test tests/delete.test.mjs
-```

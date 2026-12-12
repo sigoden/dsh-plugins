@@ -280,7 +280,10 @@ export function archivedSessionIds(registry) {
  */
 export function wrapCandidateSource(original, hiddenIdsOf) {
   return async function filteredCandidates(agent, query, limit, signal) {
-    const hidden = new Set(hiddenIdsOf())
+    // The reader may answer with a freshly built set; copying it twice would
+    // cost a set per keystroke once blank ids join the archive ledger.
+    const reported = hiddenIdsOf()
+    const hidden = reported instanceof Set ? reported : new Set(reported)
     const requested = typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : undefined
     const fetchLimit = requested === undefined
       ? limit

@@ -1,9 +1,13 @@
 {
   "name": "dsh-delete-sessions",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "private": true,
-  "description": "Delete sessions from the Workspace and Session context menus, replacing the sidebar Archive actions.",
+  "description": "Delete sessions from the Workspace and Session context menus, hide blank sessions from @, and prune stale blanks at startup.",
   "type": "module",
+  "scripts": {
+    "check": "node --check index.js && node --check client.js && node --check lib/delete.js && node --check lib/blank.js",
+    "test": "node --test tests/delete.test.mjs tests/blank.test.mjs"
+  },
   "icon": "icon.svg",
   "exports": {
     ".": "./index.js",

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "删除会话 (dsh-delete-sessions)",
-    "description": "用永久删除替换侧栏的归档操作：Workspace 菜单提供“删除所有会话”，Session 菜单提供“删除会话”，可选确认对话框。"
+    "description": "用永久删除替换侧栏的归档操作：Workspace 菜单提供“删除所有会话”，Session 菜单提供“删除会话”，可选确认对话框；并从 @ 菜单隐藏空会话，在启动时清理过期的空会话。"
   }
 }

@@ -206,6 +206,18 @@ test('wrapCandidateSource drops hidden ids and over-fetches by their count', asy
   assert.deepEqual(calls, [{ agent: 'agent', query: 'query', limit: 3, signal: 'signal' }])
 })
 
+test('wrapCandidateSource reuses a hidden Set without copying it', async () => {
+  const hidden = new Set(['gone'])
+  let requested
+  const source = wrapCandidateSource(async (_agent, _query, limit) => {
+    requested = limit
+    return [{ sessionId: 'a' }, { sessionId: 'gone' }]
+  }, () => hidden)
+  assert.deepEqual(await source('agent', '', 5), [{ sessionId: 'a' }])
+  assert.equal(requested, 6)
+  assert.deepEqual([...hidden], ['gone'])
+})
+
 test('wrapCandidateSource backfills the requested count after filtering', async () => {
   let requested
   const rows = [{ sessionId: 'gone-1' }, { sessionId: 'a' }, { sessionId: 'gone-2' }, { sessionId: 'b' }]
