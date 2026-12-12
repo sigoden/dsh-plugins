@@ -1,6 +1,6 @@
 {
   "name": "dsh-delete-sessions",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Delete sessions from the Workspace and Session context menus, hide blank sessions from @, and prune stale blanks at startup.",
   "type": "module",

@@ -30,14 +30,37 @@ import {
 /** Host services the deletion routes need before they can answer. */
 export const inject = ['connection', 'sessionPersistence', 'workspaceRegistry']
 
-/** Client-visible deletion policy; the Client reads it as a synced volatile field. */
+/**
+ * Editable plugin configuration. Every field is volatile, so the plugin's page
+ * in the Plugins manager can write it into the profile and the running row
+ * picks it up without a restart; the Client also receives `confirmDelete` as a
+ * synced value. Field labels and hints live in the Client dictionaries.
+ */
 export const Config = z.object({
-  confirmDelete: z.boolean().default(false).volatile(),
+  confirmDelete: z.boolean().default(true)
+    .description('Show a confirmation dialog before a session or workspace delete.')
+    .volatile(),
   pruneBlankSessions: z.boolean().default(true)
-    .description('Remove stored blank Sessions older than blankSessionMaxAgeHours at startup.'),
+    .description('Remove stored blank Sessions older than blankSessionMaxAgeHours at startup.')
+    .volatile(),
   blankSessionMaxAgeHours: z.natural().min(1).default(DEFAULT_BLANK_MAX_AGE_HOURS)
-    .description('Minimum age of a blank Session the startup prune may remove.'),
+    .description('Minimum age of a blank Session the startup prune may remove.')
+    .volatile(),
 })
+
+/**
+ * Read one volatile Config field, falling back to the schema default when the
+ * resolved config carries a plain value or no reference at all.
+ * @param config - resolved plugin configuration.
+ * @param field - Config field name.
+ * @param fallback - value used when the field is absent.
+ * @returns the current value.
+ */
+function settingOf(config, field, fallback) {
+  const value = config?.[field]
+  if (typeof value?.get === 'function') return value.get() ?? fallback
+  return value ?? fallback
+}
 
 /** Exact authenticated routes below `/api`. */
 export const SESSION_ROUTE = '/api/delete-sessions.session'
@@ -221,7 +244,7 @@ export function apply(ctx, config = {}) {
    * pinned, nor archived.
    */
   async function pruneBlankSessions() {
-    if (config?.pruneBlankSessions === false) return
+    if (settingOf(config, 'pruneBlankSessions', true) === false) return
     const projections = ctx.get('sessionProjections')
     if (projections === undefined) {
       ctx.logger.warn('delete-sessions: blank pruning skipped: sessionProjections is unavailable')
@@ -254,7 +277,7 @@ export function apply(ctx, config = {}) {
     })
     const targets = selectBlankPruneTargets(entries, {
       now: Date.now(),
-      maxAgeMs: blankMaxAgeMs(config?.blankSessionMaxAgeHours),
+      maxAgeMs: blankMaxAgeMs(settingOf(config, 'blankSessionMaxAgeHours', DEFAULT_BLANK_MAX_AGE_HOURS)),
     })
     if (targets.length === 0) return
     let removed = 0
@@ -428,21 +451,22 @@ export function apply(ctx, config = {}) {
       ctx.logger.warn(`delete-sessions: seeding blank sessions failed: ${messageOf(error)}`)
     })
   })
-  if (config?.pruneBlankSessions !== false) {
-    let pruneTimer
-    ctx.effect(() => {
-      pruneTimer = setTimeout(() => {
-        pruneTimer = undefined
-        enqueue(() => pruneBlankSessions()).catch((error) => {
-          ctx.logger.warn(`delete-sessions: blank pruning failed: ${messageOf(error)}`)
-        })
-      }, PRUNE_DELAY_MS)
-      pruneTimer.unref?.()
-      return () => {
-        if (pruneTimer === undefined) return
-        clearTimeout(pruneTimer)
-        pruneTimer = undefined
-      }
-    }, 'delete-sessions: blank-session prune')
-  }
+  // The prune is always armed; `pruneBlankSessions` is volatile and read when it
+  // runs, so switching it off in the plugin page takes effect at the next start
+  // without touching this schedule.
+  let pruneTimer
+  ctx.effect(() => {
+    pruneTimer = setTimeout(() => {
+      pruneTimer = undefined
+      enqueue(() => pruneBlankSessions()).catch((error) => {
+        ctx.logger.warn(`delete-sessions: blank pruning failed: ${messageOf(error)}`)
+      })
+    }, PRUNE_DELAY_MS)
+    pruneTimer.unref?.()
+    return () => {
+      if (pruneTimer === undefined) return
+      clearTimeout(pruneTimer)
+      pruneTimer = undefined
+    }
+  }, 'delete-sessions: blank-session prune')
 }

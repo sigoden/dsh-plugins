@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Delete sessions (dsh-delete-sessions)",
-    "description": "Replaces the sidebar Archive actions with permanent session deletion and keeps untitled blank sessions out of @, pruning stale ones at startup."
+    "description": "Replaces the sidebar Archive actions with permanent session deletion, confirms by default through a dialog, and keeps untitled blank sessions out of @ while pruning stale ones at startup. All three settings are editable on the plugin's configuration page."
   }
 }

@@ -1,5 +1,5 @@
+# The row now takes every field from its Config defaults; values are edited on
+# the package's page in the Plugins manager and persisted into the profile patch.
 - insert:
     - id: delete-sessions
       name: dsh-delete-sessions
-      config:
-        confirmDelete: false
