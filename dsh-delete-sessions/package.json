@@ -1,6 +1,6 @@
 {
   "name": "dsh-delete-sessions",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Delete sessions from the Workspace and Session context menus, replacing the sidebar Archive actions.",
   "type": "module",

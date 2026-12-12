@@ -4,9 +4,11 @@ import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { test } from 'node:test'
 import {
+  archivedSessionIds,
   artifactDirOf,
   createSerialQueue,
   expandSubagentTargets,
+  installCandidateFilter,
   isSessionArtifact,
   knownProjectionIds,
   orphanProjectionKeys,
@@ -14,6 +16,7 @@ import {
   purgeProjectionRecord,
   removeSessionArtifacts,
   sweepProjectionRecords,
+  wrapCandidateSource,
   workspaceTargetIds,
 } from '../lib/delete.js'
 
@@ -180,4 +183,101 @@ test('createSerialQueue runs operations in submission order', async () => {
   })
   await Promise.all([first, second])
   assert.deepEqual(order, ['first', 'second'])
+})
+
+test('archivedSessionIds reads the registry set and hides nothing when it fails', () => {
+  assert.deepEqual(archivedSessionIds({ archivedSessionIds: ['a', '', 'b', 3] }), ['a', 'b'])
+  assert.deepEqual(archivedSessionIds({}), [])
+  assert.deepEqual(archivedSessionIds(undefined), [])
+  assert.deepEqual(archivedSessionIds({
+    get archivedSessionIds() {
+      throw new Error('registry not ready')
+    },
+  }), [])
+})
+
+test('wrapCandidateSource drops hidden ids and over-fetches by their count', async () => {
+  const calls = []
+  const source = wrapCandidateSource(async (agent, query, limit, signal) => {
+    calls.push({ agent, query, limit, signal })
+    return [{ sessionId: 'a' }, { sessionId: 'b' }, { sessionId: 'c' }]
+  }, () => ['b'])
+  assert.deepEqual(await source('agent', 'query', 2, 'signal'), [{ sessionId: 'a' }, { sessionId: 'c' }])
+  assert.deepEqual(calls, [{ agent: 'agent', query: 'query', limit: 3, signal: 'signal' }])
+})
+
+test('wrapCandidateSource backfills the requested count after filtering', async () => {
+  let requested
+  const rows = [{ sessionId: 'gone-1' }, { sessionId: 'a' }, { sessionId: 'gone-2' }, { sessionId: 'b' }]
+  const source = wrapCandidateSource(async (_agent, _query, limit) => {
+    requested = limit
+    return rows
+  }, () => ['gone-1', 'gone-2'])
+  assert.deepEqual(await source('agent', '', 2), [{ sessionId: 'a' }, { sessionId: 'b' }])
+  assert.equal(requested, 4)
+})
+
+test('wrapCandidateSource leaves an unspecified limit to the original source', async () => {
+  let requested = 'unset'
+  const source = wrapCandidateSource(async (_agent, _query, limit) => {
+    requested = limit
+    return [{ sessionId: 'a' }, { sessionId: 'gone' }]
+  }, () => ['gone'])
+  assert.deepEqual(await source('agent', '', undefined), [{ sessionId: 'a' }])
+  assert.equal(requested, undefined)
+})
+
+test('wrapCandidateSource keeps the receiver, non-array results, and rejections', async () => {
+  const resolver = {
+    config: { marker: 'receiver' },
+    async listCandidates() {
+      return [{ sessionId: this.config.marker }]
+    },
+  }
+  const source = wrapCandidateSource(resolver.listCandidates, () => [])
+  assert.deepEqual(await source.call(resolver, 'agent', '', 5), [{ sessionId: 'receiver' }])
+
+  const empty = wrapCandidateSource(async () => undefined, () => ['gone'])
+  assert.equal(await empty('agent'), undefined)
+
+  const failing = wrapCandidateSource(async () => { throw new Error('candidate failure') }, () => [])
+  await assert.rejects(failing('agent'), /candidate failure/)
+})
+
+test('installCandidateFilter shadows the prototype source and restores it', async () => {
+  const hidden = ['gone']
+  const resolver = Object.create({
+    async listCandidates() {
+      return [{ sessionId: 'a' }, { sessionId: 'gone' }]
+    },
+  })
+  const first = installCandidateFilter(resolver, () => hidden)
+  assert.equal(first.installed, true)
+  assert.equal(Object.hasOwn(resolver, 'listCandidates'), true)
+  assert.deepEqual((await resolver.listCandidates('agent', '', 10)).map(row => row.sessionId), ['a'])
+
+  // A second activation adopts the surviving filter instead of wrapping it twice.
+  const second = installCandidateFilter(resolver, () => hidden)
+  assert.equal(second.installed, true)
+  assert.deepEqual((await resolver.listCandidates('agent', '', 10)).map(row => row.sessionId), ['a'])
+
+  first.restore()
+  assert.equal(Object.hasOwn(resolver, 'listCandidates'), false)
+  assert.deepEqual((await resolver.listCandidates()).map(row => row.sessionId), ['a', 'gone'])
+  first.restore()
+  second.restore()
+  assert.equal(Object.hasOwn(resolver, 'listCandidates'), false)
+})
+
+test('installCandidateFilter refuses a missing or foreign candidate source', () => {
+  assert.equal(installCandidateFilter(undefined, () => []).installed, false)
+  assert.equal(installCandidateFilter({}, () => []).installed, false)
+
+  const foreignSource = async () => [{ sessionId: 'a' }]
+  const foreign = { listCandidates: foreignSource }
+  const result = installCandidateFilter(foreign, () => ['a'])
+  assert.equal(result.installed, false)
+  assert.equal(typeof result.restore, 'function')
+  assert.equal(Object.hasOwn(foreign, 'listCandidates'), true)
+  assert.equal(foreign.listCandidates, foreignSource)
 })

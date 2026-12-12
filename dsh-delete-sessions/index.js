@@ -1,15 +1,17 @@
 /**
  * Host half of dsh-delete-sessions: deletes Session-owned log artifacts and
- * their projection-cache record, and clears their pin/archive membership. The
- * optional confirmation dialog lives in the Client half; `confirmDelete` is
- * synced to it.
+ * their projection-cache record, clears their pin/archive membership, and hides
+ * them from the `@` menu. The optional confirmation dialog lives in the Client
+ * half; `confirmDelete` is synced to it.
  * @module dsh-delete-sessions
  */
 import z from '@deepseek-ai/schemastery'
 import {
+  archivedSessionIds,
   artifactDirOf,
   createSerialQueue,
   expandSubagentTargets,
+  installCandidateFilter,
   knownProjectionIds,
   messageOf,
   projectionCacheTable,
@@ -288,4 +290,23 @@ export function apply(ctx) {
       sweepTimer = undefined
     }
   }, 'delete-sessions: projection-cache sweep')
+
+  // The `@` menu asks `sessionReferenceResolver`, whose corpus merges persisted
+  // logs with the Sessions this Host still holds in memory. A deleted Session
+  // that was loaded before its artifacts went away survives in that corpus, so
+  // the resolver's own candidate source is wrapped to drop the ids the
+  // Workspace registry records as hidden — for this plugin, the deletion
+  // ledger of every live target.
+  ctx.inject(['sessionReferenceResolver'], (resolverCtx) => {
+    const resolver = resolverCtx.get('sessionReferenceResolver')
+    const { installed, restore } = installCandidateFilter(
+      resolver,
+      () => archivedSessionIds(ctx.workspaceRegistry),
+    )
+    if (!installed) {
+      ctx.logger.warn('delete-sessions: deleted sessions may still appear in the @ menu')
+      return
+    }
+    resolverCtx.effect(() => () => { restore() }, 'delete-sessions: @ candidate filter')
+  })
 }

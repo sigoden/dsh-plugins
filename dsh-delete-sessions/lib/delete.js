@@ -247,3 +247,82 @@ export function createSerialQueue() {
 export function messageOf(reason) {
   return reason instanceof Error ? reason.message : String(reason)
 }
+
+/** Marker carried by this plugin's candidate filter, recovered through proxy reads. */
+export const CANDIDATE_FILTER_MARK = Symbol.for('dsh-delete-sessions.candidate-filter')
+
+/**
+ * Session ids the Workspace registry reports as hidden. A registry that is
+ * not ready, or that throws, hides nothing: the `@` menu must keep working.
+ * @param registry - the `workspaceRegistry` service, or undefined.
+ * @returns the archived Session ids, in registry order.
+ */
+export function archivedSessionIds(registry) {
+  try {
+    const ids = registry?.archivedSessionIds
+    if (!Array.isArray(ids)) return []
+    return ids.filter(id => typeof id === 'string' && id.length > 0)
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Wrap one candidate source so hidden Sessions never reach the `@` menu.
+ *
+ * The hidden ids are read on every call, so a Session deleted after the menu
+ * opened is dropped by the next keystroke. The source is asked for more rows
+ * than requested because dropping hidden rows would otherwise leave the menu
+ * short: at most one row per hidden id can disappear.
+ * @param original - the resolver's own `listCandidates`.
+ * @param hiddenIdsOf - reads the Session ids to drop.
+ * @returns a candidate source with the resolver's signature.
+ */
+export function wrapCandidateSource(original, hiddenIdsOf) {
+  return async function filteredCandidates(agent, query, limit, signal) {
+    const hidden = new Set(hiddenIdsOf())
+    const requested = typeof limit === 'number' && Number.isSafeInteger(limit) && limit > 0 ? limit : undefined
+    const fetchLimit = requested === undefined
+      ? limit
+      : Math.min(requested + hidden.size, Number.MAX_SAFE_INTEGER)
+    const candidates = await original.call(this, agent, query, fetchLimit, signal)
+    if (!Array.isArray(candidates)) return candidates
+    const visible = candidates.filter(candidate => !hidden.has(candidate?.sessionId))
+    return requested === undefined ? visible : visible.slice(0, requested)
+  }
+}
+
+/**
+ * Install the candidate filter on one resolver instance.
+ * @param resolver - the `sessionReferenceResolver` service, or undefined.
+ * @param hiddenIdsOf - reads the Session ids to drop.
+ * @returns whether the filter is active and an idempotent restore capability.
+ */
+export function installCandidateFilter(resolver, hiddenIdsOf) {
+  const noop = () => {}
+  if (resolver === null || typeof resolver !== 'object' || typeof resolver.listCandidates !== 'function') {
+    return { installed: false, restore: noop }
+  }
+  const marked = resolver.listCandidates?.[CANDIDATE_FILTER_MARK] === true
+  // A foreign own property means another plugin already replaced the source;
+  // wrapping it would silently extend that plugin's behaviour too.
+  if (!marked && Object.hasOwn(resolver, 'listCandidates')) {
+    return { installed: false, restore: noop }
+  }
+  let restored = false
+  const restore = () => {
+    if (restored) return
+    restored = true
+    try {
+      if (resolver.listCandidates?.[CANDIDATE_FILTER_MARK] === true) delete resolver.listCandidates
+    } catch {
+      // The service is already unwound; there is nothing left to restore.
+    }
+  }
+  // A previous activation's filter survived without its restore; adopt it.
+  if (marked) return { installed: true, restore }
+  const wrapped = wrapCandidateSource(resolver.listCandidates, hiddenIdsOf)
+  wrapped[CANDIDATE_FILTER_MARK] = true
+  resolver.listCandidates = wrapped
+  return { installed: true, restore }
+}
