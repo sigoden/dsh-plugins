@@ -7,11 +7,8 @@
  */
 import z from '@deepseek-ai/schemastery'
 import {
-  DEFAULT_BLANK_MAX_AGE_HOURS,
-  blankMaxAgeMs,
   cachedBlankFacts,
   createBlankIndex,
-  selectBlankPruneTargets,
 } from './lib/blank.js'
 import {
   artifactDirOf,
@@ -40,27 +37,7 @@ export const Config = z.object({
   confirmDelete: z.boolean().default(true)
     .description('Show a confirmation dialog before a session or workspace delete.')
     .volatile(),
-  pruneBlankSessions: z.boolean().default(true)
-    .description('Remove stored blank Sessions older than blankSessionMaxAgeHours at startup.')
-    .volatile(),
-  blankSessionMaxAgeHours: z.natural().min(1).default(DEFAULT_BLANK_MAX_AGE_HOURS)
-    .description('Minimum age of a blank Session the startup prune may remove.')
-    .volatile(),
 })
-
-/**
- * Read one volatile Config field, falling back to the schema default when the
- * resolved config carries a plain value or no reference at all.
- * @param config - resolved plugin configuration.
- * @param field - Config field name.
- * @param fallback - value used when the field is absent.
- * @returns the current value.
- */
-function settingOf(config, field, fallback) {
-  const value = config?.[field]
-  if (typeof value?.get === 'function') return value.get() ?? fallback
-  return value ?? fallback
-}
 
 /** Exact authenticated routes below `/api`. */
 export const SESSION_ROUTE = '/api/delete-sessions.session'
@@ -74,16 +51,13 @@ const SWEEP_DELAY_MS = 1000
 const SWEEP_RETRY_MS = 2000
 /** Bounded retries, so a profile without the store settles into a no-op quickly. */
 const SWEEP_ATTEMPTS = 5
-/** Delay before the startup blank prune, after the Host has settled its own boot. */
-const PRUNE_DELAY_MS = 2000
-
 /**
- * Register the two deletion routes, hide blank Sessions from the `@` menu, and
- * prune stale blank Sessions once per start.
+ * Register the two deletion routes and hide blank Sessions from the `@` menu.
  * @param ctx - Host context carrying `connection`, `sessionPersistence`, and
  *   `workspaceRegistry`; `sessionQuery` and `sessionProjections` are read
  *   optionally for the blank checks.
- * @param config - resolved plugin configuration.
+ * @param config - resolved plugin configuration; only `confirmDelete` reaches
+ *   the Client half, and no Host behaviour reads it.
  */
 export function apply(ctx, config = {}) {
   const enqueue = createSerialQueue()
@@ -230,68 +204,6 @@ export function apply(ctx, config = {}) {
       })
     }, delay)
     sweepTimer.unref?.()
-  }
-
-  /**
-   * Remove stored blank Sessions older than the configured age.
-   *
-   * This runs once, shortly after boot, because that is the moment every
-   * stored Session is cold: a blank stays loaded in the Host for the whole
-   * process, and deleting a live one would be undone by its detach checkpoint.
-   * The age limit keeps a blank the user may still return to type into, and
-   * only provably empty Sessions are candidates: the cache must report the
-   * Session as blank, it must hold no title, and it must be neither live, nor
-   * pinned, nor archived.
-   */
-  async function pruneBlankSessions() {
-    if (settingOf(config, 'pruneBlankSessions', true) === false) return
-    const projections = ctx.get('sessionProjections')
-    if (projections === undefined) {
-      ctx.logger.warn('delete-sessions: blank pruning skipped: sessionProjections is unavailable')
-      return
-    }
-    let snapshots
-    try {
-      snapshots = await ctx.sessionPersistence.list()
-    } catch (error) {
-      ctx.logger.warn(`delete-sessions: listing sessions for blank pruning failed: ${messageOf(error)}`)
-      return
-    }
-    const live = new Set(liveSessions().map(session => session?.id))
-    const archived = archivedSet()
-    const pinned = new Set(Array.isArray(ctx.workspaceRegistry.pinnedSessionIds)
-      ? ctx.workspaceRegistry.pinnedSessionIds
-      : [])
-    const entries = snapshots.map((snapshot) => {
-      const header = snapshot?.header ?? {}
-      const facts = cachedBlankFacts(projections, header)
-      return {
-        id: header.id,
-        createdAt: header.createdAt,
-        blank: facts.blank,
-        titled: facts.titled === true,
-        live: live.has(header.id),
-        archived: archived.has(header.id),
-        pinned: pinned.has(header.id),
-      }
-    })
-    const targets = selectBlankPruneTargets(entries, {
-      now: Date.now(),
-      maxAgeMs: blankMaxAgeMs(settingOf(config, 'blankSessionMaxAgeHours', DEFAULT_BLANK_MAX_AGE_HOURS)),
-    })
-    if (targets.length === 0) return
-    let removed = 0
-    for (const sessionId of targets) {
-      // A Session the client restored in the meantime is in use again.
-      if (liveSession(sessionId) !== undefined) continue
-      try {
-        await deleteSession(sessionId)
-        removed += 1
-      } catch (error) {
-        ctx.logger.warn(`delete-sessions: pruning blank "${sessionId}" failed: ${messageOf(error)}`)
-      }
-    }
-    if (removed > 0) ctx.logger.info(`delete-sessions: pruned ${removed} abandoned blank session(s)`)
   }
 
   /** Wait for a stopped Agent's current work to settle, bounded so deletion cannot hang. */
@@ -444,29 +356,10 @@ export function apply(ctx, config = {}) {
   })
 
   // Seed the blank index once the Session query is composed. A reload replays
-  // no lifecycle event, so it reads the live store and the stored headers; the
-  // prune waits for the Host to settle its boot before it touches persistence.
+  // no lifecycle event, so it reads the live store and the stored headers.
   ctx.inject(['sessionQuery'], () => {
     void blankIndex.hydrate().catch((error) => {
       ctx.logger.warn(`delete-sessions: seeding blank sessions failed: ${messageOf(error)}`)
     })
   })
-  // The prune is always armed; `pruneBlankSessions` is volatile and read when it
-  // runs, so switching it off in the plugin page takes effect at the next start
-  // without touching this schedule.
-  let pruneTimer
-  ctx.effect(() => {
-    pruneTimer = setTimeout(() => {
-      pruneTimer = undefined
-      enqueue(() => pruneBlankSessions()).catch((error) => {
-        ctx.logger.warn(`delete-sessions: blank pruning failed: ${messageOf(error)}`)
-      })
-    }, PRUNE_DELAY_MS)
-    pruneTimer.unref?.()
-    return () => {
-      if (pruneTimer === undefined) return
-      clearTimeout(pruneTimer)
-      pruneTimer = undefined
-    }
-  }, 'delete-sessions: blank-session prune')
 }

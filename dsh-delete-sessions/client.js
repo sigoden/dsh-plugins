@@ -8,10 +8,9 @@
  * the same positions. Every other access answer is delegated unchanged.
  *
  * The package's page in the Plugins manager also renders this plugin's
- * configuration (`confirmDelete`, `pruneBlankSessions`, and
- * `blankSessionMaxAgeHours`) through the shared settings forms, so the fields
- * are edited as staged controls and saved into the profile patch instead of a
- * hand-written `cordis.patch.yml`.
+ * `confirmDelete` configuration through the shared settings forms, so the
+ * field is edited as a staged control and saved into the profile patch
+ * instead of a hand-written `cordis.patch.yml`.
  */
 window.__ModuleLoader__.load({
   id: 'dsh-delete-sessions',
@@ -22,7 +21,6 @@ window.__ModuleLoader__.load({
 
     const SettingsForm = primitives.SettingsForm
     const SettingsFormModel = primitives.SettingsFormModel
-    const SettingsValueField = primitives.SettingsValueField
     const Switch = primitives.Switch
 
     const NS = 'deleteSessions'
@@ -69,16 +67,11 @@ window.__ModuleLoader__.load({
       'toast.partial': 'Deleted {n} session(s); {m} failed.',
       'toast.none': 'No sessions were deleted.',
       'toast.failed': 'Delete failed: {message}',
-      'config.summary': 'Confirmation, blank-session cleanup, and its age limit.',
+      'config.summary': 'Confirmation before deleting.',
       'config.confirmDelete.label': 'Confirm before deleting',
       'config.confirmDelete.hint': 'Ask before deleting a session or every session in a workspace.',
-      'config.pruneBlankSessions.label': 'Prune blank sessions at startup',
-      'config.pruneBlankSessions.hint': 'Remove stored untitled sessions that never started a turn and are older than the age limit. Runs once per start.',
-      'config.blankSessionMaxAgeHours.label': 'Blank session age limit (hours)',
-      'config.blankSessionMaxAgeHours.hint': 'A blank session becomes eligible for the startup prune after this many hours.',
       'config.overridden': 'Overridden',
       'config.reset': 'Reset',
-      'config.invalidNumber': 'Enter a whole number of hours, at least 1.',
       'config.unavailable': 'This configuration is not available in this deployment.',
       'config.readOnly': 'This deployment does not accept configuration writes.',
       'config.saveFailed': 'The save was not accepted. Check the values and try again.',
@@ -103,16 +96,11 @@ window.__ModuleLoader__.load({
       'toast.partial': '已删除 {n} 个会话，{m} 个失败。',
       'toast.none': '没有删除任何会话。',
       'toast.failed': '删除失败：{message}',
-      'config.summary': '确认对话框、空会话清理及其时间阈值。',
+      'config.summary': '删除前确认。',
       'config.confirmDelete.label': '删除前确认',
       'config.confirmDelete.hint': '删除会话或工作区中的全部会话前先弹出确认对话框。',
-      'config.pruneBlankSessions.label': '启动时清理空会话',
-      'config.pruneBlankSessions.hint': '删除从未开始过回合、且超过时间阈值的未命名会话。每次启动执行一次。',
-      'config.blankSessionMaxAgeHours.label': '空会话保留时长（小时）',
-      'config.blankSessionMaxAgeHours.hint': '空会话超过该时长后，才会在启动时被清理。',
       'config.overridden': '已覆盖',
       'config.reset': '重置',
-      'config.invalidNumber': '请输入不小于 1 的整数小时数。',
       'config.unavailable': '当前部署不提供该配置。',
       'config.readOnly': '当前部署不允许修改配置。',
       'config.saveFailed': '保存未被接受，请检查取值后重试。',
@@ -218,23 +206,6 @@ window.__ModuleLoader__.load({
         if (trimmed === 'true') return { kind: 'set', value: true }
         if (trimmed === 'false') return { kind: 'set', value: false }
         return undefined
-      },
-    })
-
-    /**
-     * A staged whole-hour field that refuses drafts the Config schema would
-     * reject, so an invalid value blocks the save instead of failing it.
-     * @param field - Config field name.
-     * @returns the field's conversion spec.
-     */
-    const hoursField = (field) => ({
-      field,
-      format: (value) => typeof value === 'number' ? String(value) : '',
-      parse: (text) => {
-        const trimmed = text.trim()
-        if (trimmed === '') return { kind: 'clear' }
-        const parsed = Number(trimmed)
-        return Number.isSafeInteger(parsed) && parsed >= 1 ? { kind: 'set', value: parsed } : undefined
       },
     })
 
@@ -424,9 +395,8 @@ window.__ModuleLoader__.load({
 
     /**
      * The bundle's configuration entry on its Plugins page: the confirmation
-     * switch, the startup blank-prune switch, and the prune age limit. Saving
-     * writes the profile through the shared configuration form, so no file has
-     * to be edited by hand.
+     * switch. Saving writes the profile through the shared configuration form,
+     * so no file has to be edited by hand.
      * @param props - the asked-for view, locale copy, the bound form store, and
      *   the form's edit/save actions.
      * @returns the summary line, or the settings form.
@@ -459,32 +429,6 @@ window.__ModuleLoader__.load({
           resetLabel: t('config.reset'),
           onChange: (next) => { props.edit('confirmDelete', next ? 'true' : 'false') },
           onReset: () => { props.resetField('confirmDelete') },
-        }),
-        h(BooleanSetting, {
-          label: t('config.pruneBlankSessions.label'),
-          hint: t('config.pruneBlankSessions.hint'),
-          checked: state.pruneBlankSessions.text === 'true',
-          overridden: state.pruneBlankSessions.overridden,
-          disabled,
-          overriddenLabel: t('config.overridden'),
-          resetLabel: t('config.reset'),
-          onChange: (next) => { props.edit('pruneBlankSessions', next ? 'true' : 'false') },
-          onReset: () => { props.resetField('pruneBlankSessions') },
-        }),
-        h(SettingsValueField, {
-          id: 'delete-sessions-blank-age',
-          label: t('config.blankSessionMaxAgeHours.label'),
-          hint: t('config.blankSessionMaxAgeHours.hint'),
-          numeric: true,
-          text: state.blankSessionMaxAgeHours.text,
-          overridden: state.blankSessionMaxAgeHours.overridden,
-          invalid: state.blankSessionMaxAgeHours.invalid,
-          overriddenLabel: t('config.overridden'),
-          resetLabel: t('config.reset'),
-          invalidLabel: t('config.invalidNumber'),
-          disabled,
-          onEdit: (text) => { props.edit('blankSessionMaxAgeHours', text) },
-          onReset: () => { props.resetField('blankSessionMaxAgeHours') },
         })),
       )
     }
@@ -736,15 +680,11 @@ window.__ModuleLoader__.load({
           if (forms === undefined || typeof forms.get !== 'function' || typeof forms.whileServed !== 'function') return
           const model = new SettingsFormModel(forms.get(SETTINGS_NAMESPACE), [
             booleanField('confirmDelete'),
-            booleanField('pruneBlankSessions'),
-            hoursField('blankSessionMaxAgeHours'),
           ])
           child.effect(() => () => { model.dispose() }, 'delete-sessions: settings form model')
           const store = model.bind(() => ({
             ...model.shell(),
             confirmDelete: model.field('confirmDelete'),
-            pruneBlankSessions: model.field('pruneBlankSessions'),
-            blankSessionMaxAgeHours: model.field('blankSessionMaxAgeHours'),
           }))
           const actions = model.actions()
           child.effect(() => forms.whileServed([SETTINGS_NAMESPACE], () => child.slots.inject(SETTINGS_SLOT, () => child.slots.register({

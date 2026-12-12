@@ -1,8 +1,8 @@
 {
   "name": "dsh-delete-sessions",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
-  "description": "Delete sessions from the Workspace and Session context menus, hide blank sessions from @, and prune stale blanks at startup.",
+  "description": "Delete sessions from the Workspace and Session context menus, and hide blank sessions from @.",
   "type": "module",
   "scripts": {
     "check": "node --check index.js && node --check client.js && node --check lib/delete.js && node --check lib/blank.js",
