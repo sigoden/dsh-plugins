@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Delete sessions (dsh-delete-sessions)",
+    "description": "Replaces the sidebar Archive actions with permanent session deletion: Delete all sessions on a Workspace and Delete session on a row, with an optional confirmation dialog."
+  }
+}

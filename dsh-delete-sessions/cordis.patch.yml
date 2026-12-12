@@ -1,0 +1,5 @@
+- insert:
+    - id: delete-sessions
+      name: dsh-delete-sessions
+      config:
+        confirmDelete: false
